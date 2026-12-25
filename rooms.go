@@ -10,7 +10,10 @@ import (
 
 const (
 	maxRooms = 200
-	maxFilm  = 48 << 10
+	// maxRoomsPerAddress не дає одній адресі зайняти всі кімнати. За однією
+	// адресою може бути ціла мережа людей.
+	maxRoomsPerAddress = 20
+	maxFilm            = 48 << 10
 	// roomAge — скільки кімната живе після останнього зв'язку з будь-ким.
 	roomAge = 30 * time.Minute
 	// roomCodeAge — скільки діють 6 цифр. Посилання діє, доки є кімната.
@@ -24,6 +27,7 @@ var roomID = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 
 type openRoom struct {
 	*room
+	address   string
 	code      string
 	codeUntil int64
 	usedAt    int64
@@ -114,10 +118,37 @@ func (s *Rooms) view(id string, r *openRoom, m *member, req roomRequest, receive
 func (s *Rooms) sweep(now int64) {
 	for id, r := range s.open {
 		if now-r.usedAt > roomAge.Milliseconds() {
-			delete(s.codes, r.code)
-			delete(s.open, id)
+			s.close(id, r)
 		}
 	}
+}
+
+func (s *Rooms) close(id string, r *openRoom) {
+	delete(s.codes, r.code)
+	delete(s.open, id)
+}
+
+// makeRoom звільняє місце для ще однієї кімнати з цієї адреси. false — усі її
+// кімнати зайняті глядачами.
+func (s *Rooms) makeRoom(address string) bool {
+	count, oldest := 0, ""
+	for id, r := range s.open {
+		if r.address != address {
+			continue
+		}
+		count++
+		if len(r.Members) == 0 && (oldest == "" || r.usedAt < s.open[oldest].usedAt) {
+			oldest = id
+		}
+	}
+	if count < maxRoomsPerAddress {
+		return true
+	}
+	if oldest == "" {
+		return false
+	}
+	s.close(oldest, s.open[oldest])
+	return true
 }
 
 // invite лишає чинні цифри, доки їм є ще хоч п'ять хвилин.
@@ -152,7 +183,7 @@ func (s *Rooms) leaveOthers(c caller, stay string, now int64) {
 	}
 }
 
-func (s *Rooms) create(c caller, req roomRequest) (any, error) {
+func (s *Rooms) create(c caller, address string, req roomRequest) (any, error) {
 	if !roomID.MatchString(req.ID) || req.Film == "" || len(req.Film) > maxFilm ||
 		req.Name == "" || len(req.Name) > maxName || !validPosition(req.Position) {
 		return nil, errRequest
@@ -169,11 +200,14 @@ func (s *Rooms) create(c caller, req roomRequest) (any, error) {
 		}
 		return nil, errTaken
 	}
+	if !s.makeRoom(address) {
+		return nil, errLimit
+	}
 	if len(s.open) >= maxRooms {
 		return nil, errBusy
 	}
 	s.leaveOthers(c, req.ID, now)
-	r = &openRoom{room: newRoom(req.Film, req.Position), usedAt: now}
+	r = &openRoom{room: newRoom(req.Film, req.Position), address: address, usedAt: now}
 	s.open[req.ID] = r
 	m, err := r.join(c, req.Name, "", now)
 	if err == nil && req.Invite {
@@ -207,12 +241,12 @@ func (s *Rooms) join(c caller, req roomRequest) (any, error) {
 	if r == nil {
 		return nil, errNotFound
 	}
-	s.leaveOthers(c, id, now)
 	r.tick(now)
 	m, err := r.join(c, req.Name, req.Key, now)
 	if err != nil {
 		return nil, err
 	}
+	s.leaveOthers(c, id, now)
 	r.usedAt = now
 	return s.view(id, r, m, req, now), nil
 }
@@ -294,10 +328,11 @@ func (s *Server) registerRooms(mux *http.ServeMux) {
 		if err := s.accounts.Check(c.account, c.device); err != nil {
 			return nil, err
 		}
-		if !s.codes.Allow(clientAddress(r), s.now()) {
+		address := clientAddress(r)
+		if !s.codes.Allow(address, s.now()) {
 			return nil, errLimit
 		}
-		return s.rooms.create(c, req)
+		return s.rooms.create(c, address, req)
 	}))
 	mux.HandleFunc("POST /v2/rooms/join", handle(func(r *http.Request, c caller, req roomRequest) (any, error) {
 		if err := s.accounts.Check(c.account, c.device); err != nil {

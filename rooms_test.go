@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -290,5 +291,56 @@ func TestWatchPage(t *testing.T) {
 	p.handler.ServeHTTP(w, httptest.NewRequest("GET", "/watch", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "kinotoloka://watch/") {
 		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func TestOneAddressCannotTakeAllRooms(t *testing.T) {
+	s := newRooms(time.Now)
+	create := func(n int, address string) error {
+		who := caller{fmt.Sprint("account", n), "device"}
+		_, err := s.create(who, address, roomRequest{ID: fmt.Sprintf("%016d", n), Film: "film", Name: "a"})
+		return err
+	}
+	for n := range maxRoomsPerAddress {
+		if err := create(n, "a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := create(100, "a"); err != errLimit {
+		t.Fatalf("got %v", err)
+	}
+	if err := create(101, "b"); err != nil {
+		t.Fatal(err)
+	}
+	// Кімната, з якої всі вийшли, поступається новій.
+	left := fmt.Sprintf("%016d", 3)
+	s.open[left].remove(s.open[left].Members[0], "leave", s.clock())
+	if err := create(102, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if s.open[left] != nil || len(s.open) != maxRoomsPerAddress+1 {
+		t.Fatalf("%d rooms are open", len(s.open))
+	}
+}
+
+func TestFullRoomKeepsTheGuestInTheirOwn(t *testing.T) {
+	s := newRooms(time.Now)
+	const own = "own-0123456789abcdef"
+	guest := caller{"guest", "device"}
+	for id, c := range map[string]caller{testRoom: {"host", "device"}, own: guest} {
+		if _, err := s.create(c, "a", roomRequest{ID: id, Film: "film", Name: "a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for n := 1; n < maxMembers; n++ {
+		if _, err := s.join(caller{fmt.Sprint(n), "device"}, roomRequest{ID: testRoom, Name: "a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.join(guest, roomRequest{ID: testRoom, Name: "a"}); err != errTaken {
+		t.Fatalf("got %v", err)
+	}
+	if s.open[own].find(guest) == nil {
+		t.Fatal("the guest lost their own room")
 	}
 }
