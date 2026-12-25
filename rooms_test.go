@@ -254,7 +254,7 @@ func TestRoomsAndDigitsExpire(t *testing.T) {
 }
 
 func TestNewsArrivesAtOnce(t *testing.T) {
-	accounts, err := openAccounts(t.TempDir())
+	accounts, err := openAccounts(t.TempDir(), 1<<20, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

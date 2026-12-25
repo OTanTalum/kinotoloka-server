@@ -7,13 +7,17 @@ import (
 	"path/filepath"
 )
 
-// writeJSON пише в новий файл і лише тоді замінює старий: вимкнення живлення
-// не зіпсує історію.
 func writeJSON(path string, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
+	return writeFile(path, data)
+}
+
+// writeFile пише в новий файл і лише тоді замінює старий: вимкнення живлення
+// не зіпсує історію.
+func writeFile(path string, data []byte) error {
 	file, err := os.CreateTemp(filepath.Dir(path), "write-*.tmp")
 	if err != nil {
 		return err

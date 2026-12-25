@@ -4,7 +4,6 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net/http"
 	"regexp"
 	"time"
@@ -19,6 +18,7 @@ type Server struct {
 	accounts *Accounts
 	pairings *Pairings
 	rooms    *Rooms
+	gate     *Gate
 
 	// newAccounts, codes і guesses рахують спроби з однієї адреси.
 	newAccounts *Limiter
@@ -34,7 +34,8 @@ func newServer(accounts *Accounts, now func() time.Time) *Server {
 		accounts:    accounts,
 		pairings:    newPairings(),
 		rooms:       newRooms(now),
-		newAccounts: newLimiter(30, time.Hour),
+		gate:        newGate(),
+		newAccounts: newLimiter(10, time.Hour),
 		codes:       newLimiter(30, 10*time.Minute),
 		guesses:     newLimiter(20, 10*time.Minute),
 		allGuesses:  newLimiter(1000, 10*time.Minute),
@@ -44,25 +45,36 @@ func newServer(accounts *Accounts, now func() time.Time) *Server {
 // caller — хто надіслав підписаний запит.
 type caller struct{ account, device string }
 
-// signed читає тіло, перевіряє підпис і відповідає JSON.
-func (s *Server) signed(handle func(r *http.Request, c caller, body []byte) (any, error)) http.HandlerFunc {
+type signedHandler func(r *http.Request, c caller, body []byte) (any, error)
+
+// signed перевіряє підпис невеликого запиту й відповідає JSON.
+func (s *Server) signed(handle signedHandler) http.HandlerFunc {
+	return s.signedUpTo(maxSmallBody, handle)
+}
+
+func (s *Server) signedUpTo(limit int64, handle signedHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.reply(w, r, func(body []byte) (any, error) {
-			account, device, err := authenticate(r, body, s.now())
-			if err != nil {
+		c, err := readCredentials(r, s.now())
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		s.reply(w, r, limit, func(body []byte) (any, error) {
+			if err := c.verify(r, body); err != nil {
 				return nil, err
 			}
-			return handle(r, caller{account, device}, body)
+			return handle(r, caller{c.account, c.device}, body)
 		})
 	}
 }
 
-func (s *Server) reply(w http.ResponseWriter, r *http.Request, handle func(body []byte) (any, error)) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+func (s *Server) reply(w http.ResponseWriter, r *http.Request, limit int64, handle func(body []byte) (any, error)) {
+	body, done, err := s.gate.read(w, r, limit)
 	if err != nil {
-		writeError(w, errRequest)
+		writeError(w, err)
 		return
 	}
+	defer done()
 	value, err := handle(body)
 	if err != nil {
 		writeError(w, err)
@@ -85,7 +97,7 @@ var empty = struct{}{}
 func (s *Server) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /pair", page("static/open.html"))
 
-	mux.HandleFunc("POST /v2/sync", s.signed(func(r *http.Request, c caller, body []byte) (any, error) {
+	mux.HandleFunc("POST /v2/sync", s.signedUpTo(maxBody, func(r *http.Request, c caller, body []byte) (any, error) {
 		req, err := parse[recordsRequest](body)
 		if err != nil {
 			return nil, err
@@ -99,8 +111,12 @@ func (s *Server) register(mux *http.ServeMux) {
 		devices, err := s.accounts.Devices(c.account, c.device)
 		return map[string]any{"devices": devices}, err
 	}))
-	mux.HandleFunc("DELETE /v2/devices/{id}", s.signed(func(r *http.Request, c caller, _ []byte) (any, error) {
-		return empty, s.accounts.Remove(c.account, c.device, r.PathValue("id"))
+	mux.HandleFunc("DELETE /v2/devices/{id}", s.signed(func(r *http.Request, c caller, body []byte) (any, error) {
+		req, err := parse[struct{ Mark string }](body)
+		if err != nil || req.Mark == "" || len(req.Mark) > maxName {
+			return nil, errRequest
+		}
+		return empty, s.accounts.Remove(c.account, c.device, r.PathValue("id"), req.Mark, s.now())
 	}))
 	s.registerPairing(mux)
 	s.registerRooms(mux)
@@ -139,7 +155,7 @@ func (s *Server) registerPairing(mux *http.ServeMux) {
 
 	// Новий пристрій: ключа акаунта в нього ще немає, тож і підпису теж.
 	mux.HandleFunc("POST /v2/pairing/{code}/claim", func(w http.ResponseWriter, r *http.Request) {
-		s.reply(w, r, func(body []byte) (any, error) {
+		s.reply(w, r, maxSmallBody, func(body []byte) (any, error) {
 			now := s.now()
 			if !s.guesses.Allow(clientAddress(r), now) || !s.allGuesses.Allow("", now) {
 				return nil, errLimit
@@ -153,7 +169,7 @@ func (s *Server) registerPairing(mux *http.ServeMux) {
 		})
 	})
 	mux.HandleFunc("GET /v2/pairing/{code}/answer", func(w http.ResponseWriter, r *http.Request) {
-		s.reply(w, r, func([]byte) (any, error) {
+		s.reply(w, r, maxSmallBody, func([]byte) (any, error) {
 			answer, err := s.pairings.Result(r.PathValue("code"), r.URL.Query().Get("key"), s.now())
 			return map[string]any{"answer": answer}, err
 		})
