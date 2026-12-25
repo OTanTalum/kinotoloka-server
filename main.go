@@ -23,7 +23,10 @@ const (
 	maxClockSkew = 10 * time.Minute
 )
 
-func newHandler(h *History, now func() time.Time) (http.Handler, error) {
+func logf(format string, args ...any) { log.Printf(format, args...) }
+
+func newHandler(h *History, server *Server) (http.Handler, error) {
+	now := server.now
 	box, err := newBox(h.state.Code)
 	if err != nil {
 		return nil, err
@@ -31,7 +34,7 @@ func newHandler(h *History, now func() time.Time) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		fmt.Fprintln(w, "Сервер Кінотолоки працює. Введіть цю адресу й код у налаштуваннях застосунку.")
+		fmt.Fprintln(w, "Сервер Кінотолоки працює.")
 	})
 	mux.HandleFunc("POST /v1/sync", func(w http.ResponseWriter, r *http.Request) {
 		message, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
@@ -72,6 +75,7 @@ func newHandler(h *History, now func() time.Time) (http.Handler, error) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Write(body)
 	})
+	server.register(mux)
 	return mux, nil
 }
 
@@ -93,12 +97,16 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("не вдалося відкрити історію: %w", err)
 	}
-	handler, err := newHandler(history, time.Now)
+	accounts, err := openAccounts(*dir)
+	if err != nil {
+		return fmt.Errorf("не вдалося відкрити акаунти: %w", err)
+	}
+	handler, err := newHandler(history, newServer(accounts, time.Now))
 	if err != nil {
 		return err
 	}
 	log.Printf("Сервер Кінотолоки слухає %s", *addr)
-	log.Printf("Код для застосунку: %s", spaced(history.state.Code))
+	log.Printf("Код для застосунку 1.11 (новіші обходяться без нього): %s", spaced(history.state.Code))
 
 	server := &http.Server{
 		Addr:              *addr,

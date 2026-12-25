@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Кінотолока</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center; gap: 20px; padding: 24px;
+    box-sizing: border-box; text-align: center; background: #0c0e13; color: #f2f3f5; font: 18px/1.5 system-ui, sans-serif; }
+  h1 { margin: 0; font-size: 26px; }
+  p { margin: 0; color: #a9aebb; max-width: 22em; }
+  .code { font-size: 40px; letter-spacing: .12em; color: #f2f3f5; font-variant-numeric: tabular-nums; }
+  a.button { justify-self: center; padding: 14px 28px; border-radius: 12px; background: #ffb124; color: #15171d; font-weight: 700; text-decoration: none; }
+</style>
+</head>
+<body>
+<h1>Підключити цей пристрій</h1>
+<p class="code" id="code"></p>
+<a class="button" id="open">Відкрити Кінотолоку</a>
+<p>Не відкрилося? Запустіть Кінотолоку, «Налаштування» → «Мої пристрої» → «Ввести код» і наберіть ці цифри.</p>
+<script>
+  // Частина адреси після # на сервер не надсилається.
+  const code = location.hash.slice(1);
+  if (/^\d{6}$/.test(code)) {
+    document.getElementById('code').textContent = code.slice(0, 3) + ' ' + code.slice(3);
+    document.getElementById('open').href = 'kinotoloka://pair/' + code;
+  } else {
+    document.getElementById('code').textContent = 'Код неправильний';
+    document.getElementById('open').remove();
+  }
+</script>
+</body>
+</html>

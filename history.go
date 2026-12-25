@@ -44,7 +44,8 @@ type state struct {
 	Entries   []savedEntry `json:"entries"`
 }
 
-// History — спільна історія у файлі.
+// History — спільна історія версії 1.11, де всі пристрої мали один код.
+// Новіші застосунки користуються акаунтами, див. [Accounts].
 type History struct {
 	mu    sync.Mutex
 	path  string
@@ -58,7 +59,7 @@ func openHistory(dir string) (*History, error) {
 		if h.state.Code, err = newCode(); err != nil {
 			return nil, err
 		}
-		return h, h.save(h.state)
+		return h, writeJSON(h.path, h.state)
 	}
 	if err != nil {
 		return nil, err
@@ -77,28 +78,6 @@ func newCode() (string, error) {
 		code[i] = '0' + byte(n.Int64())
 	}
 	return string(code), nil
-}
-
-// save пише в новий файл і лише тоді замінює старий: вимкнення живлення
-// не зіпсує історію.
-func (h *History) save(s state) error {
-	data, err := json.Marshal(s)
-	if err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(filepath.Dir(h.path), "history-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, err = file.Write(data)
-	if err == nil {
-		err = file.Sync()
-	}
-	if err = errors.Join(err, file.Close()); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), h.path)
 }
 
 type syncRequest struct {
@@ -158,7 +137,7 @@ func (h *History) Sync(req syncRequest, now int64) (syncResponse, error) {
 		})
 		next.Entries = next.Entries[:min(len(next.Entries), historyLimit)]
 		next.Revision = revision
-		if err := h.save(next); err != nil {
+		if err := writeJSON(h.path, next); err != nil {
 			return syncResponse{}, err
 		}
 		h.state = next
