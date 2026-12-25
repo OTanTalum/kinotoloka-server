@@ -1,0 +1,29 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test ./...
+      - name: Check that the image starts
+        run: |
+          docker build -t kinotoloka-server .
+          docker run -d --name kinotoloka -p 8787:8787 -v kinotoloka:/data kinotoloka-server
+          curl -sf --retry 5 --retry-connrefused http://localhost:8787/
+          docker logs kinotoloka
