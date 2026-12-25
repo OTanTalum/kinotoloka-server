@@ -363,7 +363,7 @@ func (r *room) do(m *member, c command, now int64) error {
 			return nil
 		}
 		for _, o := range r.Members {
-			o.Awaited = o.Awaited && (o.Ready || o == m)
+			o.Awaited = o.Awaited && o.Ready
 		}
 		r.say("skip", m, r.Position)
 	case "name":
