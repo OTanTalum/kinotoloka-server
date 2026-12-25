@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -16,7 +17,7 @@ import (
 
 func testServer(t *testing.T, dir string) *Server {
 	t.Helper()
-	accounts, err := openAccounts(dir)
+	accounts, err := openAccounts(dir, 1<<30, time.Unix(now, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,16 +154,22 @@ func TestRemovedDeviceLosesAccess(t *testing.T) {
 	if got := phone.call("GET", "/v2/devices", nil, 200)["devices"].([]any); len(got) != 2 {
 		t.Fatal(got)
 	}
-	phone.call("DELETE", "/v2/devices/"+tv.device, nil, 200)
+	phone.call("DELETE", "/v2/devices/"+tv.device, nil, 400)
+	phone.call("DELETE", "/v2/devices/"+tv.device, map[string]string{"mark": "sealed"}, 200)
 	tv.call("POST", "/v2/sync", recordsRequest{}, 403)
 	tv.call("GET", "/v2/devices", nil, 403)
+	w := httptest.NewRecorder()
+	tv.handler.ServeHTTP(w, tv.request("GET", "/v2/devices", nil))
+	if strings.TrimSpace(w.Body.String()) != "sealed" {
+		t.Fatalf("no proof of the removal: %q", w.Body)
+	}
 	tv.call("POST", "/v2/pairing", nil, 403)
-	tv.call("DELETE", "/v2/devices/"+phone.device, nil, 403)
+	tv.call("DELETE", "/v2/devices/"+phone.device, map[string]string{"mark": "x"}, 403)
 	// Перезапуск цього не змінює.
 	newPerson(t, testServer(t, dir), 1, 2).call("POST", "/v2/sync", recordsRequest{}, 403)
 
-	phone.call("DELETE", "/v2/devices/"+phone.device, nil, 200)
-	if again := testServer(t, dir); again.accounts.count != 0 {
+	phone.call("DELETE", "/v2/devices/"+phone.device, map[string]string{"mark": "x"}, 200)
+	if again := testServer(t, dir); len(again.accounts.files) != 0 || again.accounts.total != 0 {
 		t.Fatal("an empty account is left")
 	}
 }
@@ -250,5 +257,81 @@ func TestPages(t *testing.T) {
 	p.handler.ServeHTTP(w, httptest.NewRequest("GET", "/pair", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "kinotoloka://pair/") {
 		t.Fatal(w.Code, w.Body)
+	}
+}
+
+// endless — тіло, яке не можна читати.
+type endless struct{ t *testing.T }
+
+func (e endless) Read([]byte) (int, error) {
+	e.t.Error("the body was read")
+	return 0, io.EOF
+}
+
+func TestBodyIsReadOnlyAfterCheapChecks(t *testing.T) {
+	s := testServer(t, t.TempDir())
+	p := newPerson(t, s, 1, 1)
+	p.do(httptest.NewRequest("POST", "/v2/sync", endless{t}), 401)
+
+	// Усім, крім обміну історією, досить малого тіла.
+	large := p.request("POST", "/v2/pairing", nil)
+	large.Body, large.ContentLength = io.NopCloser(endless{t}), maxSmallBody+1
+	p.do(large, 413)
+
+	// Одна адреса не займе всю пам'ять, а інша ще вміститься.
+	address := clientAddress(large)
+	for s.gate.enter(address, maxBody) {
+	}
+	busy := p.request("POST", "/v2/sync", nil)
+	busy.Body, busy.ContentLength = io.NopCloser(endless{t}), -1
+	p.do(busy, 503)
+	busy = p.request("POST", "/v2/sync", recordsRequest{})
+	busy.RemoteAddr = "9.9.9.9:1"
+	p.do(busy, 200)
+	for range maxBodiesOfAddress / maxBody {
+		s.gate.leave(address, maxBody)
+	}
+	if s.gate.total != 0 || len(s.gate.addresses) != 0 {
+		t.Fatalf("%d bytes are still taken", s.gate.total)
+	}
+}
+
+func TestDiskSpaceIsLimited(t *testing.T) {
+	dir := t.TempDir()
+	s := testServer(t, dir)
+	clock := time.Unix(now, 0)
+	s.now = func() time.Time { return clock }
+	var big recordsRequest
+	for i := range int64(30) {
+		big.Records = append(big.Records, Record{strconv.FormatInt(i, 10), now - i, strings.Repeat("x", 40<<10)})
+	}
+	first := newPerson(t, s, 1, 1)
+	created := first.sync(big).CreatedAt
+	size := s.accounts.total
+	if size > maxAccount+10<<10 {
+		t.Fatalf("one account takes %d", size)
+	}
+	if got := first.sync(recordsRequest{}); got.CreatedAt != created || got.Records[0].At != now {
+		t.Fatal("the newest record is gone")
+	}
+
+	s.accounts.maxTotal = size + 1000
+	second := newPerson(t, s, 2, 2)
+	second.call("POST", "/v2/sync", big, 503)
+	// Першого давно не видно, тож він поступається місцем.
+	clock = clock.Add(evictAge + time.Hour)
+	second.at = clock.Unix()
+	second.sync(big)
+	if len(s.accounts.files) != 1 || s.accounts.total > s.accounts.maxTotal {
+		t.Fatalf("%d accounts, %d bytes", len(s.accounts.files), s.accounts.total)
+	}
+	// Облік збігається з диском і після перезапуску.
+	again, err := openAccounts(dir, 1<<30, time.Now())
+	if err != nil || again.total != s.accounts.total {
+		t.Fatal(err, again.total, s.accounts.total)
+	}
+	again, err = openAccounts(dir, 1<<30, time.Now().Add(abandonedAge+time.Hour))
+	if err != nil || len(again.files) != 0 {
+		t.Fatal(err, again.files)
 	}
 }

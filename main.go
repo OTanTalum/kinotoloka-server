@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"os/signal"
@@ -17,7 +16,6 @@ import (
 )
 
 const (
-	maxBody = 8 << 20
 	// maxClockSkew — за більшої різниці годинників «новіший запис» нічого
 	// не означає. Вона ж не дає повторити давно перехоплений запит.
 	maxClockSkew = 10 * time.Minute
@@ -37,11 +35,12 @@ func newHandler(h *History, server *Server) (http.Handler, error) {
 		fmt.Fprintln(w, "Сервер Кінотолоки працює.")
 	})
 	mux.HandleFunc("POST /v1/sync", func(w http.ResponseWriter, r *http.Request) {
-		message, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+		message, done, err := server.gate.read(w, r, maxBody)
 		if err != nil {
-			http.Error(w, "cannot read the body", http.StatusBadRequest)
+			writeError(w, err)
 			return
 		}
+		defer done()
 		plain, err := box.open(message, requestData)
 		if err != nil {
 			http.Error(w, "wrong code", http.StatusUnauthorized)
@@ -91,13 +90,14 @@ func spaced(code string) string {
 func run() error {
 	dir := flag.String("data", ".", "тека з історією")
 	addr := flag.String("addr", ":8787", "адреса, на якій слухати")
+	maxMB := flag.Int64("max-mb", 2048, "скільки мегабайтів можуть зайняти акаунти")
 	flag.Parse()
 
 	history, err := openHistory(*dir)
 	if err != nil {
 		return fmt.Errorf("не вдалося відкрити історію: %w", err)
 	}
-	accounts, err := openAccounts(*dir)
+	accounts, err := openAccounts(*dir, *maxMB<<20, time.Now())
 	if err != nil {
 		return fmt.Errorf("не вдалося відкрити акаунти: %w", err)
 	}
