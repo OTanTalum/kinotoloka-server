@@ -141,7 +141,7 @@ func (r *room) join(c caller, name, key string, now int64) (*member, error) {
 		return m, nil
 	}
 	if len(r.Members) >= maxMembers {
-		return nil, errBusy
+		return nil, errTaken
 	}
 	r.lastID++
 	m := &member{ID: r.lastID, Name: name, State: stateLoading, Key: key, Awaited: !r.Running, caller: c, seenAt: now}
