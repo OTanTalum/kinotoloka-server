@@ -8,7 +8,6 @@ import (
 	"os"
 	"strconv"
 	"testing"
-	"time"
 )
 
 const now = 1_800_000_000
@@ -110,7 +109,7 @@ func post(t *testing.T, handler http.Handler, body []byte) *httptest.ResponseRec
 
 func TestRequestsNeedTheCodeAndTheRightTime(t *testing.T) {
 	h := open(t, t.TempDir())
-	handler, err := newHandler(h, func() time.Time { return time.Unix(now, 0) })
+	handler, err := newHandler(h, testServer(t, t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}
