@@ -17,6 +17,7 @@ type Server struct {
 	now      func() time.Time
 	accounts *Accounts
 	pairings *Pairings
+	rooms    *Rooms
 	gate     *Gate
 
 	// newAccounts, codes і guesses рахують спроби з однієї адреси.
@@ -32,6 +33,7 @@ func newServer(accounts *Accounts, now func() time.Time) *Server {
 		now:         now,
 		accounts:    accounts,
 		pairings:    newPairings(),
+		rooms:       newRooms(now),
 		gate:        newGate(),
 		newAccounts: newLimiter(10, time.Hour),
 		codes:       newLimiter(30, 10*time.Minute),
@@ -117,6 +119,7 @@ func (s *Server) register(mux *http.ServeMux) {
 		return empty, s.accounts.Remove(c.account, c.device, r.PathValue("id"), req.Mark, s.now())
 	}))
 	s.registerPairing(mux)
+	s.registerRooms(mux)
 }
 
 func (s *Server) registerPairing(mux *http.ServeMux) {
