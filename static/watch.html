@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Кінотолока</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-content: center; gap: 20px; padding: 24px;
+    box-sizing: border-box; text-align: center; background: #0c0e13; color: #f2f3f5; font: 18px/1.5 system-ui, sans-serif; }
+  h1 { margin: 0; font-size: 26px; }
+  p { margin: 0; color: #a9aebb; max-width: 22em; }
+  p a { color: #ffb124; }
+  a.button { justify-self: center; padding: 14px 28px; border-radius: 12px; background: #ffb124; color: #15171d; font-weight: 700; text-decoration: none; }
+</style>
+</head>
+<body>
+<h1>Вас кличуть дивитися фільм разом</h1>
+<p id="about">Кінотолока ввімкне той самий фільм на тій самій хвилині.</p>
+<a class="button" id="open">Відкрити Кінотолоку</a>
+<p>Не відкрилося? Скопіюйте це посилання й відкрийте Кінотолоку: «Моє» → «Приєднатися до перегляду».</p>
+<p>Ще немає Кінотолоки? <a href="https://github.com/OTanTalum/toloka_client/releases/latest">Завантажте її</a>, а потім поверніться сюди.</p>
+<script>
+  // Частина адреси після # на сервер не надсилається.
+  const secret = location.hash.slice(1);
+  if (/^[A-Za-z0-9_-]{22}$/.test(secret)) {
+    document.getElementById('open').href = 'kinotoloka://watch/' + secret;
+  } else {
+    document.getElementById('about').textContent = 'Посилання неповне. Попросіть надіслати його ще раз.';
+    document.getElementById('open').remove();
+  }
+</script>
+</body>
+</html>
