@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -280,7 +281,7 @@ func TestBodyIsReadOnlyAfterCheapChecks(t *testing.T) {
 
 	// Одна адреса не займе всю пам'ять, а інша ще вміститься.
 	address := clientAddress(large)
-	for s.gate.enter(address, maxBody) {
+	for s.history.enter(address, maxBody) {
 	}
 	busy := p.request("POST", "/v2/sync", nil)
 	busy.Body, busy.ContentLength = io.NopCloser(endless{t}), -1
@@ -289,10 +290,104 @@ func TestBodyIsReadOnlyAfterCheapChecks(t *testing.T) {
 	busy.RemoteAddr = "9.9.9.9:1"
 	p.do(busy, 200)
 	for range maxBodiesOfAddress / maxBody {
-		s.gate.leave(address, maxBody)
+		s.history.leave(address, maxBody)
 	}
-	if s.gate.total != 0 || len(s.gate.addresses) != 0 {
-		t.Fatalf("%d bytes are still taken", s.gate.total)
+	for _, gate := range []*Gate{s.history, s.small} {
+		if gate.total != 0 || len(gate.addresses) != 0 {
+			t.Fatalf("%d bytes are still taken", gate.total)
+		}
+	}
+}
+
+func TestBodySizes(t *testing.T) {
+	for _, c := range []struct {
+		size, length int64
+		want         error
+	}{
+		{0, 0, nil}, {5, 5, nil}, {5000, -1, nil}, {maxSmallBody, maxSmallBody, nil}, {maxSmallBody, -1, nil},
+		{maxSmallBody + 1, -1, errTooLarge}, {maxSmallBody + 1, maxSmallBody + 1, errTooLarge},
+	} {
+		gate := newGate(maxSmallBody, maxSmallBodies, maxSmallBodiesOfAddress, smallBodyTime)
+		sent := bytes.Repeat([]byte("x"), int(c.size))
+		r := httptest.NewRequest("POST", "/", bytes.NewReader(sent))
+		r.ContentLength = c.length
+		body, done, err := gate.read(httptest.NewRecorder(), r)
+		if err != c.want {
+			t.Fatalf("%d of %d: %v", c.size, c.length, err)
+		}
+		if err == nil {
+			if !bytes.Equal(body, sent) {
+				t.Fatalf("%d of %d: got %d bytes", c.size, c.length, len(body))
+			}
+			done()
+		}
+		if gate.total != 0 {
+			t.Fatalf("%d of %d: %d bytes are still taken", c.size, c.length, gate.total)
+		}
+	}
+}
+
+// slowConnections обіцяють серверу повні тіла, але надсилають лише початок.
+func slowConnections(t *testing.T, address, path string, count int, length int64) []net.Conn {
+	var opened []net.Conn
+	for range count {
+		c, err := net.Dial("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n{", path, length)
+		opened = append(opened, c)
+	}
+	return opened
+}
+
+func TestSlowConnectionsDoNotBlockOthers(t *testing.T) {
+	dir := t.TempDir()
+	history, err := openHistory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := testServer(t, dir)
+	s.small.time = 200 * time.Millisecond
+	handler, err := newHandler(history, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	address := server.Listener.Addr().String()
+	slowConnections(t, address, "/v1/sync", 100, maxBody)
+	small := slowConnections(t, address, "/v2/pairing/000000/claim", 100, maxSmallBody)
+	taken := func(gate *Gate) int64 {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		return gate.total
+	}
+	for start := time.Now(); taken(s.history) < 100*firstPart; time.Sleep(time.Millisecond) {
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("%d bytes are taken", taken(s.history))
+		}
+	}
+	// Та сама адреса, та ще є місце і для історії, і для решти.
+	p := newPerson(t, s, 1, 1)
+	p.handler = handler
+	for _, r := range []*http.Request{
+		p.request("POST", "/v2/sync", recordsRequest{}),
+		p.request("POST", "/v2/rooms/create", roomRequest{ID: testRoom, Film: "film", Name: "a"}),
+	} {
+		r.RemoteAddr = "127.0.0.1:1"
+		p.do(r, 200)
+	}
+	// Тих, хто не надіслав навіть малого тіла, сервер відключає.
+	for _, c := range small {
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.ReadAll(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if taken(s.small) != 0 {
+		t.Fatalf("%d bytes are still taken", taken(s.small))
 	}
 }
 

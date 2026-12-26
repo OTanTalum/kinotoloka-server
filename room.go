@@ -14,6 +14,9 @@ const (
 	lostAfter = 8_000
 	// goneAfter — після стількох тиші глядача в кімнаті більше немає.
 	goneAfter = 2 * 60_000
+	// outage — коли зв'язок зник у всіх одразу, а вернувся не пізніше, фільм
+	// іде далі: найпевніше, перезапустився роутер, а відео в усіх грало.
+	outage = 5 * 60_000
 	// maxRollback — на скільки щонайбільше повертатися до того, хто відстав.
 	maxRollback = 10_000
 
@@ -165,6 +168,10 @@ func (r *room) hear(m *member, now int64) {
 // tick помічає тих, від кого давно нічого не чути. Окремого таймера не
 // треба: поки в кімнаті хтось є, його запити приходять щокілька секунд.
 func (r *room) tick(now int64) {
+	var seenAt int64
+	for _, m := range r.Members {
+		seenAt = max(seenAt, m.seenAt)
+	}
 	for _, m := range slices.Clone(r.Members) {
 		silence := now - m.seenAt
 		if silence > goneAfter {
@@ -184,6 +191,9 @@ func (r *room) tick(now int64) {
 			r.say("lost", m, r.timeline(now))
 		}
 	}
+	if len(r.Members) == 0 && now-seenAt > outage {
+		r.stop(r.timeline(seenAt), now)
+	}
 	r.settle(now)
 }
 
@@ -191,6 +201,23 @@ func (r *room) remove(m *member, kind string, now int64) {
 	r.Members = slices.DeleteFunc(r.Members, func(o *member) bool { return o == m })
 	r.say(kind, m, r.timeline(now))
 	r.settle(now)
+}
+
+// leave — глядач вийшов сам. Без останнього фільм стає на паузу, інакше той,
+// хто повернеться за посиланням, пропустив би все, поки кімната була порожня.
+func (r *room) leave(m *member, now int64) {
+	position := r.timeline(now)
+	r.remove(m, "leave", now)
+	if len(r.Members) == 0 {
+		r.stop(position, now)
+	}
+}
+
+func (r *room) stop(position, now int64) {
+	r.Playing = false
+	if r.Running {
+		r.moveTo(position, now)
+	}
 }
 
 // report — що глядач каже про себе. Step — місце, на яке він уже став.
@@ -384,7 +411,7 @@ func (r *room) do(m *member, c command, now int64) error {
 		r.Members[i].box, r.Members[i].Key = c.Box, ""
 		r.touch()
 	case "leave":
-		r.remove(m, "leave", now)
+		r.leave(m, now)
 	default:
 		return errRequest
 	}

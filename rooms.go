@@ -40,10 +40,11 @@ type Rooms struct {
 	now   func() time.Time
 	open  map[string]*openRoom
 	codes map[string]string
+	seen  *seenRequests
 }
 
 func newRooms(now func() time.Time) *Rooms {
-	return &Rooms{epoch: now(), now: now, open: map[string]*openRoom{}, codes: map[string]string{}}
+	return &Rooms{epoch: now(), now: now, open: map[string]*openRoom{}, codes: map[string]string{}, seen: newSeenRequests()}
 }
 
 // clock не стрибає, коли сервер підводить годинник.
@@ -70,6 +71,9 @@ type roomRequest struct {
 	Command *command `json:"command"`
 	// Invite — показано запрошення, потрібні чинні 6 цифр.
 	Invite bool `json:"invite"`
+
+	// proof — підпис запиту. Однаковий він лише в повторів.
+	proof string
 }
 
 type roomView struct {
@@ -178,9 +182,17 @@ func (s *Rooms) byCode(code string, now int64) string {
 func (s *Rooms) leaveOthers(c caller, stay string, now int64) {
 	for id, r := range s.open {
 		if m := r.find(c); m != nil && id != stay {
-			r.remove(m, "leave", now)
+			r.leave(m, now)
 		}
 	}
+}
+
+// kick виводить пристрій, який від'єднали від акаунта. Назад його не пустить
+// [Accounts.Check].
+func (s *Rooms) kick(c caller) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leaveOthers(c, "", s.clock())
 }
 
 func (s *Rooms) create(c caller, address string, req roomRequest) (any, error) {
@@ -198,6 +210,9 @@ func (s *Rooms) create(c caller, address string, req roomRequest) (any, error) {
 		if m := r.find(c); m != nil {
 			return s.view(req.ID, r, m, req, now), nil
 		}
+		return nil, errTaken
+	}
+	if s.seen.repeated(req.proof, now) {
 		return nil, errTaken
 	}
 	if !s.makeRoom(address) {
@@ -242,6 +257,12 @@ func (s *Rooms) join(c caller, req roomRequest) (any, error) {
 		return nil, errNotFound
 	}
 	r.tick(now)
+	if s.seen.repeated(req.proof, now) {
+		if m := r.find(c); m != nil {
+			return s.view(id, r, m, req, now), nil
+		}
+		return nil, errTaken
+	}
 	m, err := r.join(c, req.Name, req.Key, now)
 	if err != nil {
 		return nil, err
@@ -276,6 +297,11 @@ func (s *Rooms) sync(r *http.Request, c caller, req roomRequest) (any, error) {
 		}
 		if first {
 			first = false
+			if s.seen.repeated(req.proof, now) {
+				// Свій повтор дістане відповідь, а чужий нічого не змінить.
+				req.Invite = false
+				continue
+			}
 			o.usedAt = now
 			o.hear(m, now)
 			if req.Report != nil {
@@ -321,6 +347,7 @@ func (s *Server) registerRooms(mux *http.ServeMux) {
 			if err != nil {
 				return nil, err
 			}
+			req.proof = r.Header.Get("X-Signature")
 			return do(r, c, req)
 		})
 	}

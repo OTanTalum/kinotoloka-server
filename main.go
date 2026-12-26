@@ -35,7 +35,7 @@ func newHandler(h *History, server *Server) (http.Handler, error) {
 		fmt.Fprintln(w, "Сервер Кінотолоки працює.")
 	})
 	mux.HandleFunc("POST /v1/sync", func(w http.ResponseWriter, r *http.Request) {
-		message, done, err := server.gate.read(w, r, maxBody)
+		message, done, err := server.history.read(w, r)
 		if err != nil {
 			writeError(w, err)
 			return

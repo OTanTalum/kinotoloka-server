@@ -66,7 +66,8 @@ func readCredentials(r *http.Request, now time.Time) (credentials, error) {
 	if id, err := hex.DecodeString(c.device); err != nil || len(id) != 16 || strings.ToLower(c.device) != c.device {
 		return c, errSignature
 	}
-	if c.signature, err = base64.RawURLEncoding.DecodeString(r.Header.Get("X-Signature")); err != nil || len(c.signature) != ed25519.SignatureSize {
+	// Strict: одному підпису має відповідати один запис, див. seenRequests.
+	if c.signature, err = base64.RawURLEncoding.Strict().DecodeString(r.Header.Get("X-Signature")); err != nil || len(c.signature) != ed25519.SignatureSize {
 		return c, errSignature
 	}
 	seconds, err := strconv.ParseInt(c.at, 10, 64)
