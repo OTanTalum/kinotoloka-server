@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -168,6 +169,36 @@ func TestFilmDoesNotStartByItselfInAnEmptyRoom(t *testing.T) {
 	if p.who("b") != nil || p.r.Playing {
 		t.Fatalf("got %+v", p.r)
 	}
+}
+
+func TestEmptyRoomWaitsForItsViewers(t *testing.T) {
+	p := watching(t)
+	p.do("a", command{Kind: "leave"})
+	p.want(true, 70_000)
+	p.now += 1_000
+	p.do("b", command{Kind: "leave"})
+	p.now += 20 * 60_000
+	p.join("a")
+	p.want(false, 71_000)
+	p.ready("a")
+	p.want(false, 71_000)
+	p.do("a", command{Kind: "play"})
+	p.want(true, 71_000)
+}
+
+func TestEveryoneLosesTheConnection(t *testing.T) {
+	// Роутер перезапустився: в усіх грало далі.
+	p := watching(t)
+	p.now += outage
+	p.r.tick(p.now)
+	p.join("a")
+	p.want(true, 70_000+outage)
+	// Телевізор вимкнули з розетки: фільм лишився там, де його бачили.
+	p = watching(t)
+	p.now += outage + 1
+	p.r.tick(p.now)
+	p.join("a")
+	p.want(false, 70_000)
 }
 
 func TestLeavingReleasesTheOthers(t *testing.T) {
@@ -343,4 +374,65 @@ func TestFullRoomKeepsTheGuestInTheirOwn(t *testing.T) {
 	if s.open[own].find(guest) == nil {
 		t.Fatal("the guest lost their own room")
 	}
+}
+
+// again — той самий запит, перехоплений у мережі.
+func (p person) again(r *http.Request, path string, req roomRequest) *http.Request {
+	copied := p.request("POST", "/v2/rooms/"+path, req)
+	copied.Header = r.Header.Clone()
+	return copied
+}
+
+func TestRepeatedRequestsChangeNothing(t *testing.T) {
+	s := testServer(t, t.TempDir())
+	clock := time.Unix(now, 0)
+	s.now = func() time.Time { return clock }
+	s.rooms = newRooms(s.now)
+	host := newPerson(t, s, 1, 1)
+	host.room("create", roomRequest{ID: testRoom, Film: "film", Name: "host"}, 200)
+	seek := roomRequest{ID: testRoom, Invite: true, Command: &command{Kind: "seek", Position: 5_000}}
+	first := host.request("POST", "/v2/rooms/sync", seek)
+	host.do(first, 200)
+	host.room("sync", roomRequest{ID: testRoom, Command: &command{Kind: "seek", Position: 90_000}}, 200)
+
+	// Відповідь є, бо свій запит міг повторити й сам застосунок.
+	got := host.do(host.again(first, "sync", seek), 200)
+	if got["positionMs"] != 90_000.0 || got["code"] != nil {
+		t.Fatalf("got %v", got)
+	}
+	clock = clock.Add(maxClockSkew)
+	got = host.do(host.again(first, "sync", seek), 200)
+	if got["positionMs"] != 90_000.0 {
+		t.Fatalf("got %v", got)
+	}
+
+	// Повторений вхід не вертає того, хто пішов, і не забирає його звідти, де він зараз.
+	host.at = clock.Unix()
+	enter := roomRequest{ID: testRoom, Name: "host"}
+	joined := host.request("POST", "/v2/rooms/join", enter)
+	host.do(joined, 200)
+	host.do(host.again(joined, "join", enter), 200)
+	const other = "other-0123456789abcdef"
+	host.room("create", roomRequest{ID: other, Film: "film", Name: "host"}, 200)
+	host.do(host.again(joined, "join", enter), 410)
+	host.room("sync", roomRequest{ID: other}, 200)
+}
+
+func TestSeenRequestsAreForgottenInTime(t *testing.T) {
+	seen := newSeenRequests()
+	age := proofAge.Milliseconds()
+	if seen.repeated("a", 0) || !seen.repeated("a", age) || seen.repeated("b", 3*age) || seen.repeated("a", 6*age) {
+		t.Fatal("a request must be remembered while its signature is valid, and not much longer")
+	}
+}
+
+func TestRemovedDeviceLeavesTheRoom(t *testing.T) {
+	s := testServer(t, t.TempDir())
+	old, lost := newPerson(t, s, 1, 1), newPerson(t, s, 1, 2)
+	old.sync(recordsRequest{Name: "old"})
+	lost.sync(recordsRequest{Name: "lost"})
+	lost.room("create", roomRequest{ID: testRoom, Film: "film", Name: "lost"}, 200)
+	old.call("DELETE", "/v2/devices/"+lost.device, map[string]string{"mark": "sealed"}, 200)
+	lost.room("sync", roomRequest{ID: testRoom}, 404)
+	lost.room("join", roomRequest{ID: testRoom, Name: "lost"}, 403)
 }
